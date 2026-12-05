@@ -146,7 +146,6 @@ def parse_flexible_dates(series):
     if series is None:
         return pd.Series(pd.NaT, dtype="datetime64[ns]")
     s = series.astype(str).str.strip()
-    # Try ISO YYYY-MM-DD first, then dayfirst=True for DD/MM/YYYY or DD-MM-YYYY
     dt = pd.to_datetime(s, format="%Y-%m-%d", errors="coerce")
     mask = dt.isna()
     if mask.any():
@@ -1014,6 +1013,3 @@ if uploaded_files:
         st.info("Please upload valid ad campaign reports to start analysis.")
 else:
     st.info("Awaiting file uploads. Please upload your Swiggy Ad Campaign reports and Overall Sales reports.")
-```[cite: 2]
-
-If your sales file uses a custom column name for date, sales/GMV, or quantity that still doesn't match automatically, share the exact column headers from your sales file and I can add them directly.
