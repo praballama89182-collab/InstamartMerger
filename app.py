@@ -3,8 +3,6 @@ import io
 import pandas as pd
 import numpy as np
 import streamlit as st
-import plotly.graph_objects as go
-from plotly.subplots import make_subplots
 import openpyxl
 from openpyxl.styles import PatternFill, Font, Alignment, Border, Side
 
@@ -130,18 +128,125 @@ st.markdown("""
 st.title("📊 Swiggy Granular Ad Analytics & Overall Sales Merger Dashboard")
 st.write("Upload Swiggy granular advertising spreadsheets/CSV files and Overall Sales reports. Analyze TACOS, TROAS, Ad Sales, Overall Sales, ACOS, ROAS, Daily Tracker, and multi-metric trends.")
 
+
+def parse_numeric_series(series):
+    if series is None:
+        return pd.Series(0.0, dtype="float64")
+    cleaned = (
+        series.astype(str)
+        .str.replace("₹", "", regex=False)
+        .str.replace(",", "", regex=False)
+        .str.replace("%", "", regex=False)
+        .str.strip()
+    )
+    return pd.to_numeric(cleaned, errors="coerce").fillna(0.0)
+
+
+def parse_flexible_dates(series):
+    if series is None:
+        return pd.Series(pd.NaT, dtype="datetime64[ns]")
+    s = series.astype(str).str.strip()
+    # Try ISO YYYY-MM-DD first, then dayfirst=True for DD/MM/YYYY or DD-MM-YYYY
+    dt = pd.to_datetime(s, format="%Y-%m-%d", errors="coerce")
+    mask = dt.isna()
+    if mask.any():
+        dt.loc[mask] = pd.to_datetime(s.loc[mask], dayfirst=True, errors="coerce")
+    return dt
+
+
+def find_matching_column(columns, candidates):
+    if not columns:
+        return None
+    col_map = {str(c).strip().lower(): c for c in columns}
+    for cand in candidates:
+        c_low = cand.strip().lower()
+        if c_low in col_map:
+            return col_map[c_low]
+    for cand in candidates:
+        c_low = cand.strip().lower()
+        for k_low, orig_col in col_map.items():
+            if c_low in k_low:
+                return orig_col
+    return None
+
+
+def detect_header_row_csv(file_obj, max_scan=12):
+    file_obj.seek(0)
+    raw_bytes = file_obj.read()
+    file_obj.seek(0)
+    text = raw_bytes.decode("utf-8-sig", errors="replace")
+    lines = text.splitlines()[:max_scan]
+
+    tokens = {
+        "ordered_date", "order date", "order_date", "date", "metrics_date",
+        "gmv", "gross sales", "total gross bill amount", "gross amount",
+        "total amount", "revenue", "net sales", "sales",
+        "units_sold", "quantity", "qty", "units", "orders",
+        "campaign_name", "total_budget_burnt", "total_gmv", "total_impressions"
+    }
+
+    best_idx = 0
+    best_score = 0
+    for idx, line in enumerate(lines):
+        cells = [
+            cell.strip().strip('"').strip("'").lower()
+            for cell in line.split(",")
+        ]
+        score = sum(1 for cell in cells if cell in tokens)
+        if score > best_score:
+            best_score = score
+            best_idx = idx
+    return best_idx if best_score >= 2 else 0
+
+
+def read_sales_csv_smart(file_obj):
+    header_idx = detect_header_row_csv(file_obj)
+    file_obj.seek(0)
+    df = pd.read_csv(file_obj, skiprows=header_idx)
+    df.columns = [str(c).strip() for c in df.columns]
+    return df
+
+
+def read_sales_excel_sheets(file_obj):
+    s_xls = pd.ExcelFile(file_obj)
+    out = []
+    for s_sheet in s_xls.sheet_names:
+        preview = pd.read_excel(s_xls, sheet_name=s_sheet, nrows=10, header=None)
+        header_row = 0
+        for r_i in range(len(preview)):
+            row_vals = [
+                str(v).strip().lower()
+                for v in preview.iloc[r_i].tolist()
+                if pd.notna(v) and str(v).strip() != ""
+            ]
+            if any(
+                k in row_vals
+                for k in [
+                    "ordered_date", "order date", "order_date", "date",
+                    "gmv", "total gross bill amount", "gross sales", "units_sold", "quantity", "qty"
+                ]
+            ):
+                header_row = r_i
+                break
+        sdf = pd.read_excel(s_xls, sheet_name=s_sheet, header=header_row)
+        sdf.columns = [str(c).strip() for c in sdf.columns]
+        if not sdf.empty:
+            out.append(sdf)
+    return out
+
+
 def style_and_export_pivot(pivot_df, sheet_name="Comparison"):
     buffer = io.BytesIO()
     wb = openpyxl.Workbook()
     ws = wb.active
     ws.title = sheet_name[:31]
-    
+
     if pivot_df is None or pivot_df.empty:
         ws.cell(row=1, column=1, value="No data available.")
         wb.save(buffer)
         buffer.seek(0)
         return buffer.getvalue()
-    
+
     top_header_fill = PatternFill(start_color="2D3748", end_color="2D3748", fill_type="solid")
     top_header_font = Font(name="Calibri", size=11, bold=True, color="FFFFFF")
     sec_header_fill = PatternFill(start_color="E2E8F0", end_color="E2E8F0", fill_type="solid")
@@ -151,10 +256,10 @@ def style_and_export_pivot(pivot_df, sheet_name="Comparison"):
     total_fill = PatternFill(start_color="EDF2F7", end_color="EDF2F7", fill_type="solid")
     total_font = Font(name="Calibri", size=10, bold=True, color="000000")
     data_font = Font(name="Calibri", size=10, color="000000")
-    
+
     align_center = Alignment(horizontal="center", vertical="center", wrap_text=False)
     align_left = Alignment(horizontal="left", vertical="center", wrap_text=False)
-    
+
     thin_border = Border(
         left=Side(style='thin', color='CBD5E0'), right=Side(style='thin', color='CBD5E0'),
         top=Side(style='thin', color='CBD5E0'), bottom=Side(style='thin', color='CBD5E0')
@@ -167,7 +272,7 @@ def style_and_export_pivot(pivot_df, sheet_name="Comparison"):
         entity_title = pivot_df.index.name if pivot_df.index.name else ""
         ws.cell(row=1, column=1, value="").fill = top_header_fill
         ws.cell(row=1, column=1).border = thin_border
-        
+
         current_col = 2
         for month in pivot_df.columns.get_level_values(0).unique():
             sub_cols = [c for c in pivot_df.columns if c[0] == month]
@@ -212,7 +317,7 @@ def style_and_export_pivot(pivot_df, sheet_name="Comparison"):
                     val_cell.fill = total_fill
                 val_cell.alignment = align_center
                 val_cell.border = thin_border
-                
+
                 m_upper = str(m_col).upper()
                 if isinstance(val, (int, float, np.number)):
                     if m_upper in ['ACOS', 'TACOS', 'T-ACOS']:
@@ -235,8 +340,10 @@ def style_and_export_pivot(pivot_df, sheet_name="Comparison"):
             cell.border = thin_border
 
         for r_idx, (idx_val, row_data) in enumerate(pivot_df.iterrows(), start=2):
-            is_grand_total = (str(idx_val).strip().lower() in ['grand total', 'aggregate / average'] or 'VS' in str(row_data.iloc[0]).strip().upper())
-            
+            is_grand_total = (
+                str(idx_val).strip().lower() in ['grand total', 'aggregate / average']
+                or 'VS' in str(row_data.iloc[0]).strip().upper()
+            )
             for c_idx, (col_name, val) in enumerate(zip(pivot_df.columns, row_data), start=1):
                 val_cell = ws.cell(row=r_idx, column=c_idx)
                 val_cell.font = total_font if is_grand_total else data_font
@@ -244,7 +351,7 @@ def style_and_export_pivot(pivot_df, sheet_name="Comparison"):
                     val_cell.fill = total_fill
                 val_cell.alignment = align_left if (c_idx == 1 and is_daily_tracker) else align_center
                 val_cell.border = thin_border
-                
+
                 col_upper = str(col_name).upper()
                 if isinstance(val, (int, float, np.number)):
                     if col_upper in ['ACOS', 'TACOS', 'T-ACOS']:
@@ -267,6 +374,7 @@ def style_and_export_pivot(pivot_df, sheet_name="Comparison"):
     buffer.seek(0)
     return buffer.getvalue()
 
+
 def convert_all_pivots_to_excel(pivot_dict):
     buffer = io.BytesIO()
     wb = openpyxl.Workbook()
@@ -284,6 +392,7 @@ def convert_all_pivots_to_excel(pivot_dict):
     wb.save(buffer)
     buffer.seek(0)
     return buffer.getvalue()
+
 
 st.markdown("### 📥 Upload Swiggy Ad Campaign Files (Up to 5)")
 col1, col2, col3, col4, col5 = st.columns(5)
@@ -323,68 +432,108 @@ with scol5:
     s5 = st.file_uploader("Upload Sales File 5", type=["csv", "xlsx", "xls"], key="sales5")
     if s5: uploaded_sales_files.append(s5)
 
-# Robust Sales File Ingestion (handling header offsets & metadata sheets)
+# Robust Sales File Ingestion
 sales_dfs_list = []
+sales_mapping_notes = []
+
 if uploaded_sales_files:
     for s_file in uploaded_sales_files:
         try:
-            if s_file.name.lower().endswith('.csv'):
-                sdf = pd.read_csv(s_file)
-                sales_dfs_list.append(sdf)
+            fallback_s_month = os.path.splitext(s_file.name)[0].upper()
+            if s_file.name.lower().endswith(".csv"):
+                sdf = read_sales_csv_smart(s_file)
+                if not sdf.empty:
+                    sdf["_sales_source_file"] = s_file.name
+                    sdf["_fallback_month"] = fallback_s_month
+                    sales_dfs_list.append(sdf)
             else:
-                s_xls = pd.ExcelFile(s_file)
-                for s_sheet in s_xls.sheet_names:
-                    temp_df = pd.read_excel(s_xls, sheet_name=s_sheet, nrows=5)
-                    has_date_col = any(c in temp_df.columns for c in ['ORDERED_DATE', 'Order Date', 'date', 'Date'])
-                    if not has_date_col:
-                        sdf = pd.read_excel(s_xls, sheet_name=s_sheet, header=1)
-                    else:
-                        sdf = pd.read_excel(s_xls, sheet_name=s_sheet, header=0)
-                    
-                    if any(c in sdf.columns for c in ['ORDERED_DATE', 'Order Date', 'date', 'Date', 'GMV', 'UNITS_SOLD']):
-                        sales_dfs_list.append(sdf)
+                for sdf in read_sales_excel_sheets(s_file):
+                    sdf["_sales_source_file"] = s_file.name
+                    sdf["_fallback_month"] = fallback_s_month
+                    sales_dfs_list.append(sdf)
         except Exception as e:
             st.error(f"Error reading sales file {s_file.name}: {str(e)}")
 
 master_sales_df = pd.DataFrame()
+date_cand = None
+gmv_cand = None
+qty_cand = None
+
 if sales_dfs_list:
     master_sales_df = pd.concat(sales_dfs_list, ignore_index=True)
-    date_cand = next((c for c in ['ORDERED_DATE', 'Order Date', 'date', 'Date'] if c in master_sales_df.columns), None)
-    gmv_cand = next((c for c in ['GMV', 'Total Gross Bill Amount', 'Gross Amount', 'Total Amount'] if c in master_sales_df.columns), None)
-    qty_cand = next((c for c in ['UNITS_SOLD', 'Quantity', 'Qty', 'Units'] if c in master_sales_df.columns), None)
-    
+    all_sales_cols = [c for c in master_sales_df.columns if not c.startswith("_")]
+
+    date_cand = find_matching_column(
+        all_sales_cols,
+        ["ORDERED_DATE", "Order Date", "Order_Date", "ORDER DATE", "Sales Date", "Date", "date", "Day"]
+    )
+    gmv_cand = find_matching_column(
+        all_sales_cols,
+        [
+            "GMV", "Total Gross Bill Amount", "Gross Bill Amount", "Gross Sales",
+            "Gross Amount", "Total Amount", "Bill Amount", "Total Sales",
+            "Sales Amount", "Net Amount", "Net Sales", "Revenue", "Sales"
+        ]
+    )
+    qty_cand = find_matching_column(
+        all_sales_cols,
+        ["UNITS_SOLD", "Units Sold", "Quantity", "Qty", "Units", "Item Quantity", "Total Quantity"]
+    )
+
     if date_cand:
-        master_sales_df['_sales_dt'] = pd.to_datetime(master_sales_df[date_cand], errors='coerce')
-        master_sales_df['Month'] = master_sales_df['_sales_dt'].dt.strftime('%B').str.upper()
-        master_sales_df['Date_str'] = master_sales_df['_sales_dt'].dt.strftime('%Y-%m-%d')
-        master_sales_df['Day'] = master_sales_df['_sales_dt'].dt.day
+        master_sales_df["_sales_dt"] = parse_flexible_dates(master_sales_df[date_cand])
+        dt_months = master_sales_df["_sales_dt"].dt.strftime("%B").str.upper()
+        master_sales_df["Month"] = dt_months.fillna(master_sales_df["_fallback_month"])
+        master_sales_df["Date_str"] = master_sales_df["_sales_dt"].dt.strftime("%Y-%m-%d").fillna("")
+        master_sales_df["Day"] = master_sales_df["_sales_dt"].dt.day
+    else:
+        master_sales_df["_sales_dt"] = pd.NaT
+        master_sales_df["Month"] = master_sales_df["_fallback_month"]
+        master_sales_df["Date_str"] = ""
+        master_sales_df["Day"] = np.nan
+
     if gmv_cand:
-        master_sales_df['_gross_amt'] = pd.to_numeric(master_sales_df[gmv_cand], errors='coerce').fillna(0.0)
+        master_sales_df["_gross_amt"] = parse_numeric_series(master_sales_df[gmv_cand])
     else:
-        master_sales_df['_gross_amt'] = 0.0
+        master_sales_df["_gross_amt"] = 0.0
+
     if qty_cand:
-        master_sales_df['_qty'] = pd.to_numeric(master_sales_df[qty_cand], errors='coerce').fillna(0.0)
+        master_sales_df["_qty"] = parse_numeric_series(master_sales_df[qty_cand])
     else:
-        master_sales_df['_qty'] = 1.0
+        master_sales_df["_qty"] = 1.0
+
+    sales_mapping_notes.append(
+        f"Sales rows loaded: {len(master_sales_df):,} | Date col: `{date_cand or 'None (used filename month)'}` | "
+        f"Sales/GMV col: `{gmv_cand or 'None (0)'}` | Qty col: `{qty_cand or 'None (default 1)'}`"
+    )
+    if date_cand and master_sales_df["_sales_dt"].notna().sum() == 0:
+        st.warning(f"Sales column `{date_cand}` was found, but no dates could be parsed—falling back to filename month.")
+    if not gmv_cand:
+        st.warning(f"No Sales/GMV column matched automatically. Available columns: {', '.join(all_sales_cols[:25])}")
+    else:
+        st.success(" · ".join(sales_mapping_notes))
 
 if uploaded_files:
     consolidated_dfs = []
     raw_files_dict = {}
     consolidated_raw_tabs = {}
-    
+
     for uploaded_file in uploaded_files:
         fallback_month_name = os.path.splitext(uploaded_file.name)[0].upper()
         raw_files_dict[uploaded_file.name] = {}
-        
+
         try:
-            if uploaded_file.name.endswith('.csv'):
-                df = pd.read_csv(uploaded_file, skiprows=6)
+            if uploaded_file.name.lower().endswith('.csv'):
+                header_idx = detect_header_row_csv(uploaded_file)
+                uploaded_file.seek(0)
+                df = pd.read_csv(uploaded_file, skiprows=header_idx if header_idx > 0 else 6)
+                df.columns = [str(c).strip() for c in df.columns]
                 sheet_name = "Sheet1"
                 raw_files_dict[uploaded_file.name][sheet_name] = df.copy()
-                
-                date_col = 'METRICS_DATE' if 'METRICS_DATE' in df.columns else None
+
+                date_col = find_matching_column(df.columns, ['METRICS_DATE', 'Date', 'date', 'Order Date'])
                 if date_col:
-                    dt_series = pd.to_datetime(df[date_col], errors='coerce')
+                    dt_series = parse_flexible_dates(df[date_col])
                     month_series = dt_series.dt.strftime('%B').str.upper()
                     df['Month'] = month_series.fillna(fallback_month_name)
                     df['_date_dt'] = dt_series
@@ -393,12 +542,12 @@ if uploaded_files:
                     df['Month'] = fallback_month_name
                     df['_date_dt'] = pd.NaT
                     df['Date'] = np.nan
-                
+
                 df_consolidated = df.copy()
                 df_consolidated.insert(0, 'Month', df_consolidated.pop('Month') if 'Month' in df_consolidated.columns else fallback_month_name)
                 df_consolidated.insert(1, 'Tab Name', sheet_name)
                 consolidated_dfs.append(df_consolidated)
-                
+
                 if sheet_name not in consolidated_raw_tabs:
                     consolidated_raw_tabs[sheet_name] = []
                 consolidated_raw_tabs[sheet_name].append(df.copy())
@@ -406,11 +555,12 @@ if uploaded_files:
                 xls = pd.ExcelFile(uploaded_file)
                 for sheet_name in xls.sheet_names:
                     df = pd.read_excel(xls, sheet_name=sheet_name)
+                    df.columns = [str(c).strip() for c in df.columns]
                     raw_files_dict[uploaded_file.name][sheet_name] = df.copy()
-                    
-                    date_col = 'METRICS_DATE' if 'METRICS_DATE' in df.columns else ('Date' if 'Date' in df.columns else None)
+
+                    date_col = find_matching_column(df.columns, ['METRICS_DATE', 'Date', 'date', 'Order Date'])
                     if date_col:
-                        dt_series = pd.to_datetime(df[date_col], errors='coerce')
+                        dt_series = parse_flexible_dates(df[date_col])
                         month_series = dt_series.dt.strftime('%B').str.upper()
                         df['Month'] = month_series.fillna(fallback_month_name)
                         df['_date_dt'] = dt_series
@@ -419,11 +569,11 @@ if uploaded_files:
                         df['Month'] = fallback_month_name
                         df['_date_dt'] = pd.NaT
                         df['Date'] = np.nan
-                        
+
                     if sheet_name not in consolidated_raw_tabs:
                         consolidated_raw_tabs[sheet_name] = []
                     consolidated_raw_tabs[sheet_name].append(df.copy())
-                    
+
                     df_consolidated = df.copy()
                     df_consolidated.insert(0, 'Month', df_consolidated.pop('Month') if 'Month' in df_consolidated.columns else fallback_month_name)
                     df_consolidated.insert(1, 'Tab Name', sheet_name)
@@ -433,24 +583,24 @@ if uploaded_files:
 
     if consolidated_dfs:
         final_df = pd.concat(consolidated_dfs, ignore_index=True)
-        
+
         def get_numeric_col(df, possible_cols):
-            for col in possible_cols:
-                if col in df.columns:
-                    return pd.to_numeric(df[col], errors='coerce').fillna(0)
-            return pd.Series(0, index=df.index)
+            matched = find_matching_column(df.columns, possible_cols)
+            if matched:
+                return parse_numeric_series(df[matched])
+            return pd.Series(0.0, index=df.index, dtype="float64")
 
         final_df['_impressions'] = get_numeric_col(final_df, ['TOTAL_IMPRESSIONS', 'Impressions'])
-        final_df['_atc'] = get_numeric_col(final_df, ['TOTAL_A2C', 'A2C'])
-        final_df['_orders'] = get_numeric_col(final_df, ['TOTAL_CONVERSIONS', 'Orders'])
+        final_df['_atc'] = get_numeric_col(final_df, ['TOTAL_A2C', 'A2C', 'ATC'])
+        final_df['_orders'] = get_numeric_col(final_df, ['TOTAL_CONVERSIONS', 'Orders', 'Conversions'])
         final_df['_sales'] = get_numeric_col(final_df, ['TOTAL_GMV', 'GMV', 'Sales'])
-        final_df['_budget_consumed'] = get_numeric_col(final_df, ['TOTAL_BUDGET_BURNT', 'Budget Burnt', 'Spend'])
-        
+        final_df['_budget_consumed'] = get_numeric_col(final_df, ['TOTAL_BUDGET_BURNT', 'Budget Burnt', 'Spend', 'Spends'])
+
         final_df['ROAS'] = final_df.apply(lambda r: round(r['_sales'] / r['_budget_consumed'], 2) if r['_budget_consumed'] > 0 else 0.0, axis=1)
         final_df['ACOS'] = final_df.apply(lambda r: round((r['_budget_consumed'] / r['_sales']) * 100, 2) if r['_sales'] > 0 else 0.0, axis=1)
         final_df['CPM'] = final_df.apply(lambda r: round((r['_budget_consumed'] / r['_impressions']) * 1000, 2) if r['_impressions'] > 0 else 0.0, axis=1)
 
-        has_sales_data = not master_sales_df.empty and '_sales_dt' in master_sales_df.columns
+        has_sales_data = not master_sales_df.empty and 'Month' in master_sales_df.columns
 
         MONTH_ORDER = {
             "JANUARY": 1, "FEBRUARY": 2, "MARCH": 3, "APRIL": 4,
@@ -459,16 +609,20 @@ if uploaded_files:
         }
 
         def get_calendar_months(df_input):
-            months = [str(x).strip().upper() for x in df_input['Month'].dropna().unique()]
+            if df_input is None or df_input.empty or 'Month' not in df_input.columns:
+                return []
+            months = [str(x).strip().upper() for x in df_input['Month'].dropna().unique() if str(x).strip() != ""]
             return sorted(months, key=lambda x: MONTH_ORDER.get(x, 99))
 
         def create_monthly_summary_table(df_input):
             working_df = df_input.dropna(subset=['Month']).copy()
             if working_df.empty:
                 return pd.DataFrame()
-            
-            all_months = get_calendar_months(working_df)
-            has_sales = not master_sales_df.empty and '_sales_dt' in master_sales_df.columns
+
+            all_months = sorted(
+                set(get_calendar_months(working_df)) | (set(get_calendar_months(master_sales_df)) if has_sales_data else set()),
+                key=lambda x: MONTH_ORDER.get(x, 99)
+            )
 
             rows_list = []
             for m in all_months:
@@ -481,7 +635,7 @@ if uploaded_files:
                 cpm = round((spends / imp) * 1000, 2) if imp > 0 else 0.0
                 roas = round(sales / spends, 2) if spends > 0 else 0.0
                 acos = round((spends / sales) * 100, 2) if sales > 0 else 0.0
-                
+
                 row_dict = {
                     'Month': m,
                     'Impressions': imp,
@@ -490,14 +644,14 @@ if uploaded_files:
                     'Spends': spends,
                     'Ad Sales': sales,
                 }
-                
-                if has_sales:
+
+                if has_sales_data:
                     m_sales_df = master_sales_df[master_sales_df['Month'] == m]
                     ov_sales = round(m_sales_df['_gross_amt'].sum(), 2)
                     ov_orders = len(m_sales_df)
                     tacos = round((spends / ov_sales) * 100, 2) if ov_sales > 0 else 0.0
                     troas = round(ov_sales / spends, 2) if spends > 0 else 0.0
-                    
+
                     row_dict['Overall Sales'] = ov_sales
                     row_dict['Ad ROAS'] = roas
                     row_dict['TROAS'] = troas
@@ -526,13 +680,13 @@ if uploaded_files:
                             pct_row[metric] = f"{chg:+.2f}%"
                         else:
                             pct_row[metric] = "0.00%"
-                    except:
+                    except Exception:
                         pct_row[metric] = "-"
                 res_df = pd.concat([res_df, pd.DataFrame([pct_row])], ignore_index=True)
             return res_df
 
         def create_daily_tracker_table(selected_month):
-            if master_sales_df.empty or '_sales_dt' not in master_sales_df.columns:
+            if master_sales_df.empty or 'Month' not in master_sales_df.columns:
                 return pd.DataFrame()
 
             m_df = master_sales_df[master_sales_df['Month'] == selected_month].copy()
@@ -540,20 +694,25 @@ if uploaded_files:
                 return pd.DataFrame()
 
             ad_df = final_df[final_df['Month'] == selected_month].copy() if 'Month' in final_df.columns else pd.DataFrame()
+            has_day_col = 'Day' in m_df.columns and m_df['Day'].notna().any()
 
             rows = []
             for day_i in range(1, 32):
-                day_sales = m_df[m_df['Day'] == day_i]
-                ov_sales = round(day_sales['_gross_amt'].sum(), 2)
-                ov_orders = len(day_sales)
-                ov_qty = int(day_sales['_qty'].sum()) if '_qty' in day_sales.columns else ov_orders
+                if has_day_col:
+                    day_sales = m_df[m_df['Day'] == day_i]
+                else:
+                    day_sales = m_df if day_i == 1 else pd.DataFrame()
+
+                ov_sales = round(day_sales['_gross_amt'].sum(), 2) if not day_sales.empty else 0.0
+                ov_orders = len(day_sales) if not day_sales.empty else 0
+                ov_qty = int(day_sales['_qty'].sum()) if (not day_sales.empty and '_qty' in day_sales.columns) else ov_orders
                 aov = round(ov_sales / ov_orders, 2) if ov_orders > 0 else 0.0
-                
+
                 day_spends = 0.0
                 day_ad_sales = 0.0
                 day_ad_orders = 0
 
-                if not ad_df.empty and 'Date' in ad_df.columns:
+                if not ad_df.empty and '_date_dt' in ad_df.columns and ad_df['_date_dt'].notna().any():
                     matched_ad = ad_df[ad_df['_date_dt'].dt.day == day_i]
                     day_spends = round(matched_ad['_budget_consumed'].sum(), 2)
                     day_ad_sales = round(matched_ad['_sales'].sum(), 2)
@@ -577,13 +736,13 @@ if uploaded_files:
                 })
 
             res_df = pd.DataFrame(rows)
-            
+
             tot_spend = res_df['Spend'].sum()
             tot_orders = res_df['Orders'].sum()
             tot_sales = res_df['Sales'].sum()
             tot_qty = res_df['Qty Sold'].sum()
             tot_ov_sales = res_df['OV Sales'].sum()
-            
+
             avg_acos = round((tot_spend / tot_sales), 4) if tot_sales > 0 else 0.0
             avg_roas = round(tot_sales / tot_spend, 2) if tot_spend > 0 else 0.0
             avg_tacos = round((tot_spend / tot_ov_sales), 4) if tot_ov_sales > 0 else 0.0
@@ -607,11 +766,11 @@ if uploaded_files:
         def create_mom_comparison_table(df_input, entity_col):
             if entity_col not in df_input.columns:
                 return pd.DataFrame()
-            
+
             working_df = df_input.dropna(subset=[entity_col, 'Month']).copy()
             if working_df.empty:
                 return pd.DataFrame()
-            
+
             grouped = working_df.groupby([entity_col, 'Month']).agg(
                 Impressions=('_impressions', 'sum'),
                 ATC=('_atc', 'sum'),
@@ -619,11 +778,11 @@ if uploaded_files:
                 Spends=('_budget_consumed', 'sum'),
                 Sales=('_sales', 'sum')
             ).reset_index()
-            
+
             grouped['CPM'] = grouped.apply(lambda r: round((r['Spends'] / r['Impressions']) * 1000, 2) if r['Impressions'] > 0 else 0.0, axis=1)
             grouped['ROAS'] = grouped.apply(lambda r: round(r['Sales'] / r['Spends'], 2) if r['Spends'] > 0 else 0.0, axis=1)
             grouped['ACOS'] = grouped.apply(lambda r: round((r['Spends'] / r['Sales']) * 100, 2) if r['Sales'] > 0 else 0.0, axis=1)
-            
+
             pivot_df = grouped.pivot(
                 index=entity_col,
                 columns='Month',
@@ -631,11 +790,11 @@ if uploaded_files:
             )
             metrics_order = ['Impressions', 'CPM', 'ATC', 'Orders', 'Spends', 'Sales', 'ROAS', 'ACOS']
             all_months = get_calendar_months(df_input)
-            
+
             pivot_df = pivot_df.reorder_levels([1, 0], axis=1)
             sorted_cols = pd.MultiIndex.from_product([all_months, metrics_order], names=['Month', 'Metric'])
             pivot_df = pivot_df.reindex(columns=sorted_cols).fillna(0)
-            
+
             grand_total_series = {}
             for month in all_months:
                 month_df = working_df[working_df['Month'] == month]
@@ -647,7 +806,7 @@ if uploaded_files:
                 total_cpm = round((total_spends / total_imp) * 1000, 2) if total_imp > 0 else 0.0
                 total_roas = round(total_sales / total_spends, 2) if total_spends > 0 else 0.0
                 total_acos = round((total_spends / total_sales) * 100, 2) if total_sales > 0 else 0.0
-                
+
                 grand_total_series[(month, 'Impressions')] = total_imp
                 grand_total_series[(month, 'CPM')] = total_cpm
                 grand_total_series[(month, 'ATC')] = total_atc
@@ -656,7 +815,7 @@ if uploaded_files:
                 grand_total_series[(month, 'Sales')] = total_sales
                 grand_total_series[(month, 'ROAS')] = total_roas
                 grand_total_series[(month, 'ACOS')] = total_acos
-                
+
             pivot_df.loc['Grand Total'] = grand_total_series
             pivot_df.index.name = entity_col
             return pivot_df
@@ -699,7 +858,9 @@ if uploaded_files:
 
         # Global Dashboard Metrics
         st.markdown("### 🔍 Global Dashboard Filters")
-        available_months_asc = get_calendar_months(final_df)
+        ad_months = get_calendar_months(final_df)
+        sales_months = get_calendar_months(master_sales_df) if has_sales_data else []
+        available_months_asc = sorted(set(ad_months) | set(sales_months), key=lambda x: MONTH_ORDER.get(x, 99))
         selected_month = st.selectbox("Select Month Across Dashboard (Excluding Comparison Tables)", ["All Months"] + available_months_asc)
 
         filtered_df = final_df.copy()
@@ -718,7 +879,6 @@ if uploaded_files:
             overall_tacos = round((total_ad_spends / total_overall_sales) * 100, 2) if total_overall_sales > 0 else 0.0
             overall_troas = round(total_overall_sales / total_ad_spends, 2) if total_ad_spends > 0 else 0.0
 
-            # 6 fields in 2 rows: Ad Sales, Overall Sales, Ad ROAS / TACOS, TROAS, Ov Orders
             dcol1, dcol2, dcol3 = st.columns(3)
             with dcol1: st.metric("Ad Sales", f"₹{int(round(total_ad_sales)):,}")
             with dcol2: st.metric("Overall Sales", f"₹{int(round(total_overall_sales)):,}")
@@ -823,7 +983,7 @@ if uploaded_files:
                 c_opts = ["All Campaigns"] + sorted([str(x) for x in final_df['CAMPAIGN_NAME'].dropna().unique()])
                 sel_camp = st.selectbox("Select Campaign:", c_opts)
                 sub_df = final_df if sel_camp == "All Campaigns" else final_df[final_df['CAMPAIGN_NAME'].astype(str) == sel_camp]
-                
+
                 agg_df = sub_df.groupby('CAMPAIGN_NAME').agg(
                     Impressions=('_impressions', 'sum'),
                     ATC=('_atc', 'sum'),
@@ -834,7 +994,7 @@ if uploaded_files:
                 agg_df['ROAS'] = agg_df.apply(lambda r: round(r['Sales'] / r['Spends'], 2) if r['Spends'] > 0 else 0.0, axis=1)
                 agg_df['ACOS'] = agg_df.apply(lambda r: round((r['Spends'] / r['Sales']) * 100, 2) if r['Sales'] > 0 else 0.0, axis=1)
                 render_unified_single_table(agg_df, key_prefix="camp_perf")
-        
+
         st.divider()
         st.subheader("💾 Download Complete Master Workbook")
         buffer_multi = io.BytesIO()
@@ -854,3 +1014,6 @@ if uploaded_files:
         st.info("Please upload valid ad campaign reports to start analysis.")
 else:
     st.info("Awaiting file uploads. Please upload your Swiggy Ad Campaign reports and Overall Sales reports.")
+```[cite: 2]
+
+If your sales file uses a custom column name for date, sales/GMV, or quantity that still doesn't match automatically, share the exact column headers from your sales file and I can add them directly.
