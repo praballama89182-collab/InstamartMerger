@@ -73,6 +73,13 @@ st.markdown("""
         color: #FFFFFF !important;
         box-shadow: 0 2px 6px rgba(0, 0, 0, 0.15);
     }
+    [data-testid="stExpander"] {
+        background: #FFFFFF;
+        border: 1px solid var(--border-color);
+        border-radius: 10px;
+        margin-bottom: 6px;
+        box-shadow: 0 1px 4px rgba(0, 0, 0, 0.03);
+    }
     [data-testid="stFileUploader"] {
         background: var(--card-bg);
         border: 1px solid var(--border-color);
@@ -125,7 +132,7 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 st.title("📊 Swiggy Granular Ad Analytics & Overall Sales Merger Dashboard")
-st.write("Upload Swiggy granular/summary advertising spreadsheets/CSV files and Overall Sales reports. Analyze TACOS, TROAS, Ad Sales, Overall Sales, ACOS, ROAS, Daily Tracker, and multi-metric trends.")
+st.write("Upload Swiggy granular/summary advertising spreadsheets/CSV files and Overall Sales reports. Analyze TACOS, TROAS, Ad Sales, Overall Sales, ACOS, ROAS, Spends, Daily Tracker, Campaign → Keywords, and Keywords → Campaign.")
 
 
 def make_unique_columns(columns):
@@ -458,7 +465,7 @@ with scol5:
     if s5: uploaded_sales_files.append(s5)
 
 sales_dfs_list = []
-sales_mapping_notes = []
+sales_file_summaries = []
 
 if uploaded_sales_files:
     for s_file in uploaded_sales_files:
@@ -470,11 +477,15 @@ if uploaded_sales_files:
                     sdf["_sales_source_file"] = s_file.name
                     sdf["_fallback_month"] = fallback_s_month
                     sales_dfs_list.append(sdf)
+                    sales_file_summaries.append(f"`{s_file.name}` ({len(sdf):,} rows)")
             else:
+                file_rows = 0
                 for sdf in read_sales_excel_sheets(s_file):
                     sdf["_sales_source_file"] = s_file.name
                     sdf["_fallback_month"] = fallback_s_month
                     sales_dfs_list.append(sdf)
+                    file_rows += len(sdf)
+                sales_file_summaries.append(f"`{s_file.name}` ({file_rows:,} rows)")
         except Exception as e:
             st.error(f"Error reading sales file {s_file.name}: {str(e)}")
 
@@ -502,7 +513,7 @@ if sales_dfs_list:
     )
     qty_cand = find_matching_column(
         all_sales_cols,
-        ["UNITS_SOLD", "Units Sold", "Quantity", "Qty", "Units", "Item Quantity", "Total Quantity"]
+        ["UNITS_SOLD", "Units Sold", "Quantity", "Qty", "Units", "Item Quantity", "Total Quantity", "Orders"]
     )
 
     if date_cand:
@@ -527,21 +538,22 @@ if sales_dfs_list:
     else:
         master_sales_df["_qty"] = 1.0
 
-    sales_mapping_notes.append(
-        f"Sales rows loaded: {len(master_sales_df):,} | Date col: `{date_cand or 'None (used filename month)'}` | "
-        f"Sales/GMV col: `{gmv_cand or 'None (0)'}` | Qty col: `{qty_cand or 'None (default 1)'}`"
+    st.info(
+        f"Sales files read: {', '.join(sales_file_summaries)} · Total rows: `{len(master_sales_df):,}` · "
+        f"Date col: `{date_cand or 'None'}` · Sales/GMV col: `{gmv_cand or 'None (0)'}` · Qty col: `{qty_cand or 'None (default 1)'}`"
     )
-    if date_cand and master_sales_df["_sales_dt"].notna().sum() == 0:
-        st.warning(f"Sales column `{date_cand}` was found, but no dates could be parsed—falling back to filename month.")
     if not gmv_cand:
-        st.warning(f"No Sales/GMV column matched automatically. Available columns: {', '.join(all_sales_cols[:25])}")
-    else:
-        st.success(" · ".join(sales_mapping_notes))
+        st.warning(
+            f"No Sales/GMV column was detected in the uploaded sales file(s). If you uploaded an inventory report "
+            f"(e.g., `FacilityName`, `WarehouseQtyAvailable`, `DaysOnHand`), it has no sales/GMV column. "
+            f"Detected columns: {', '.join(all_sales_cols[:25])}"
+        )
 
 if uploaded_files:
     consolidated_dfs = []
     raw_files_dict = {}
     consolidated_raw_tabs = {}
+    ad_file_summaries = []
 
     for uploaded_file in uploaded_files:
         fallback_month_name = os.path.splitext(uploaded_file.name)[0].upper()
@@ -555,6 +567,7 @@ if uploaded_files:
                 df.columns = make_unique_columns(df.columns)
                 sheet_name = "Sheet1"
                 raw_files_dict[uploaded_file.name][sheet_name] = df.copy()
+                ad_file_summaries.append(f"`{uploaded_file.name}` ({len(df):,} rows)")
 
                 date_col = find_matching_column(df.columns, ['METRICS_DATE', 'Date', 'date', 'Order Date'])
                 if date_col:
@@ -569,6 +582,7 @@ if uploaded_files:
                     df['Date'] = np.nan
 
                 df_consolidated = df.copy()
+                df_consolidated['_source_ad_file'] = uploaded_file.name
                 month_col_data = get_col_series(df_consolidated, 'Month')
                 if 'Month' in df_consolidated.columns:
                     df_consolidated = df_consolidated.drop(columns=['Month'])
@@ -581,10 +595,12 @@ if uploaded_files:
                 consolidated_raw_tabs[sheet_name].append(df.copy())
             else:
                 xls = pd.ExcelFile(uploaded_file)
+                file_row_total = 0
                 for sheet_name in xls.sheet_names:
                     df = pd.read_excel(xls, sheet_name=sheet_name)
                     df.columns = make_unique_columns(df.columns)
                     raw_files_dict[uploaded_file.name][sheet_name] = df.copy()
+                    file_row_total += len(df)
 
                     date_col = find_matching_column(df.columns, ['METRICS_DATE', 'Date', 'date', 'Order Date'])
                     if date_col:
@@ -603,18 +619,24 @@ if uploaded_files:
                     consolidated_raw_tabs[sheet_name].append(df.copy())
 
                     df_consolidated = df.copy()
+                    df_consolidated['_source_ad_file'] = uploaded_file.name
                     month_col_data = get_col_series(df_consolidated, 'Month')
                     if 'Month' in df_consolidated.columns:
                         df_consolidated = df_consolidated.drop(columns=['Month'])
                     df_consolidated.insert(0, 'Month', month_col_data)
                     df_consolidated.insert(1, 'Tab Name', sheet_name)
                     consolidated_dfs.append(df_consolidated)
+                ad_file_summaries.append(f"`{uploaded_file.name}` ({file_row_total:,} rows)")
         except Exception as e:
             st.error(f"Error processing {uploaded_file.name}: {str(e)}")
 
     if consolidated_dfs:
         final_df = pd.concat(consolidated_dfs, ignore_index=True)
         final_df.columns = make_unique_columns(final_df.columns)
+
+        st.success(f"Ad files read: {', '.join(ad_file_summaries)} · Combined rows: `{len(final_df):,}`")
+        if len(uploaded_files) > 1:
+            st.warning("Multiple ad files uploaded—if both a Summary and Granular report cover the same date range, their spends/GMV/orders will sum together unless filtered.")
 
         def get_numeric_col(df, possible_cols):
             matched = find_matching_column(df.columns, possible_cols)
@@ -646,6 +668,20 @@ if uploaded_files:
             m_ser = get_col_series(df_input, 'Month')
             months = [str(x).strip().upper() for x in m_ser.dropna().unique() if str(x).strip() != ""]
             return sorted(months, key=lambda x: MONTH_ORDER.get(x, 99))
+
+        def aggregate_metrics(df_in, group_cols):
+            grouped = df_in.groupby(group_cols, dropna=False).agg(
+                Impressions=('_impressions', 'sum'),
+                ATC=('_atc', 'sum'),
+                Orders=('_orders', 'sum'),
+                Spends=('_budget_consumed', 'sum'),
+                Sales=('_sales', 'sum')
+            ).reset_index()
+            grouped['CPM'] = grouped.apply(lambda r: round((r['Spends'] / r['Impressions']) * 1000, 2) if r['Impressions'] > 0 else 0.0, axis=1)
+            grouped['ROAS'] = grouped.apply(lambda r: round(r['Sales'] / r['Spends'], 2) if r['Spends'] > 0 else 0.0, axis=1)
+            grouped['ACOS'] = grouped.apply(lambda r: round((r['Spends'] / r['Sales']) * 100, 2) if r['Sales'] > 0 else 0.0, axis=1)
+            cols_order = list(group_cols) + ['Impressions', 'CPM', 'ATC', 'Orders', 'Spends', 'Sales', 'ROAS', 'ACOS']
+            return grouped[cols_order]
 
         def create_monthly_summary_table(df_input):
             working_df = df_input.dropna(subset=['Month']).copy()
@@ -681,7 +717,7 @@ if uploaded_files:
                 if has_sales_data:
                     m_sales_df = master_sales_df[master_sales_df['Month'] == m]
                     ov_sales = round(m_sales_df['_gross_amt'].sum(), 2)
-                    ov_orders = len(m_sales_df)
+                    ov_qty = int(round(m_sales_df['_qty'].sum())) if '_qty' in m_sales_df.columns else len(m_sales_df)
                     tacos = round((spends / ov_sales) * 100, 2) if ov_sales > 0 else 0.0
                     troas = round(ov_sales / spends, 2) if spends > 0 else 0.0
 
@@ -689,7 +725,7 @@ if uploaded_files:
                     row_dict['Ad ROAS'] = roas
                     row_dict['TROAS'] = troas
                     row_dict['Ad Orders'] = ords
-                    row_dict['Overall Orders'] = ov_orders
+                    row_dict['Overall Qty'] = ov_qty
                     row_dict['TACOS'] = f"{tacos:.2f}%"
                     row_dict['ACOS'] = f"{acos:.2f}%"
                 else:
@@ -737,9 +773,8 @@ if uploaded_files:
                     day_sales = m_df if day_i == 1 else pd.DataFrame()
 
                 ov_sales = round(day_sales['_gross_amt'].sum(), 2) if not day_sales.empty else 0.0
-                ov_orders = len(day_sales) if not day_sales.empty else 0
-                ov_qty = int(day_sales['_qty'].sum()) if (not day_sales.empty and '_qty' in day_sales.columns) else ov_orders
-                aov = round(ov_sales / ov_orders, 2) if ov_orders > 0 else 0.0
+                ov_qty = int(round(day_sales['_qty'].sum())) if (not day_sales.empty and '_qty' in day_sales.columns) else (len(day_sales) if not day_sales.empty else 0)
+                aov = round(ov_sales / ov_qty, 2) if ov_qty > 0 else 0.0
 
                 day_spends = 0.0
                 day_ad_sales = 0.0
@@ -749,7 +784,7 @@ if uploaded_files:
                     matched_ad = ad_df[ad_df['_date_dt'].dt.day == day_i]
                     day_spends = round(matched_ad['_budget_consumed'].sum(), 2)
                     day_ad_sales = round(matched_ad['_sales'].sum(), 2)
-                    day_ad_orders = int(matched_ad['_orders'].sum())
+                    day_ad_orders = int(round(matched_ad['_orders'].sum()))
 
                 roas = round(day_ad_sales / day_spends, 2) if day_spends > 0 else 0.0
                 acos = round((day_spends / day_ad_sales) * 100, 2) if day_ad_sales > 0 else 0.0
@@ -779,7 +814,7 @@ if uploaded_files:
             avg_acos = round((tot_spend / tot_sales), 4) if tot_sales > 0 else 0.0
             avg_roas = round(tot_sales / tot_spend, 2) if tot_spend > 0 else 0.0
             avg_tacos = round((tot_spend / tot_ov_sales), 4) if tot_ov_sales > 0 else 0.0
-            avg_aov = round(tot_ov_sales / tot_orders, 2) if tot_orders > 0 else 0.0
+            avg_aov = round(tot_ov_sales / tot_qty, 2) if tot_qty > 0 else 0.0
 
             summary_dict = {
                 'Date': 'Aggregate / Average',
@@ -908,7 +943,6 @@ if uploaded_files:
         if has_sales_data:
             f_sales_df = master_sales_df if selected_month == "All Months" else master_sales_df[master_sales_df['Month'] == selected_month]
             total_overall_sales = round(f_sales_df['_gross_amt'].sum(), 2)
-            total_overall_orders = len(f_sales_df)
             overall_tacos = round((total_ad_spends / total_overall_sales) * 100, 2) if total_overall_sales > 0 else 0.0
             overall_troas = round(total_overall_sales / total_ad_spends, 2) if total_ad_spends > 0 else 0.0
 
@@ -920,7 +954,7 @@ if uploaded_files:
             dcol4, dcol5, dcol6 = st.columns(3)
             with dcol4: st.metric("TACOS", f"{overall_tacos:.2f}%")
             with dcol5: st.metric("TROAS", f"{overall_troas:.2f}")
-            with dcol6: st.metric("Ov Orders", f"{total_overall_orders:,}")
+            with dcol6: st.metric("Spends", f"₹{int(round(total_ad_spends)):,}")
         else:
             dcol1, dcol2, dcol3 = st.columns(3)
             with dcol1: st.metric("Ad Sales", f"₹{int(round(total_ad_sales)):,}")
@@ -930,12 +964,14 @@ if uploaded_files:
         st.divider()
         st.markdown("### 📑 Navigation & Swiggy Analytics Tabs")
 
-        main_tab1, main_tab2, main_tab3, main_tab4, main_tab5 = st.tabs([
+        main_tab1, main_tab2, main_tab3, main_tab4, main_tab5, main_tab6, main_tab7 = st.tabs([
             "📄 Raw Files Preview",
             "📌 Consolidated Master",
             "📊 Comparison Tables (MoM)",
             "📅 Daily Tracker",
-            "🎯 Campaign / City Performance"
+            "🎯 Campaign / City Performance",
+            "🎯 Campaign → Keywords",
+            "🔑 Keywords → Campaign"
         ])
 
         with main_tab1:
@@ -1027,6 +1063,77 @@ if uploaded_files:
                 agg_df['ROAS'] = agg_df.apply(lambda r: round(r['Sales'] / r['Spends'], 2) if r['Spends'] > 0 else 0.0, axis=1)
                 agg_df['ACOS'] = agg_df.apply(lambda r: round((r['Spends'] / r['Sales']) * 100, 2) if r['Sales'] > 0 else 0.0, axis=1)
                 render_unified_single_table(agg_df, key_prefix="camp_perf")
+
+        with main_tab6:
+            st.subheader("🎯 Campaign → Keywords")
+            if 'CAMPAIGN_NAME' in filtered_df.columns and 'KEYWORD' in filtered_df.columns:
+                c2k_df = aggregate_metrics(filtered_df, ['CAMPAIGN_NAME', 'KEYWORD'])
+                camp_summary = aggregate_metrics(filtered_df, ['CAMPAIGN_NAME']).sort_values('Spends', ascending=False)
+
+                st.download_button(
+                    label="📥 Download Campaign → Keywords (.xlsx)",
+                    data=style_and_export_pivot(c2k_df, "Campaign_to_Keywords"),
+                    file_name="Campaign_to_Keywords.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    key="dl_c2k"
+                )
+
+                camp_search = st.text_input("Filter Campaign Name:", "", key="c2k_search")
+                if camp_search.strip():
+                    camp_summary = camp_summary[camp_summary['CAMPAIGN_NAME'].astype(str).str.contains(camp_search.strip(), case=False, na=False)]
+
+                for idx, crow in camp_summary.iterrows():
+                    cname = str(crow['CAMPAIGN_NAME'])
+                    kw_sub = c2k_df[c2k_df['CAMPAIGN_NAME'].astype(str) == cname].drop(columns=['CAMPAIGN_NAME']).sort_values('Spends', ascending=False)
+                    label = (
+                        f"▶ {cname}  |  Keywords: {len(kw_sub)}  |  Spends: ₹{crow['Spends']:,.0f}  |  "
+                        f"Sales: ₹{crow['Sales']:,.0f}  |  ROAS: {crow['ROAS']:.2f}x  |  ACOS: {crow['ACOS']:.2f}%  |  Orders: {int(crow['Orders']):,}"
+                    )
+                    with st.expander(label, expanded=False):
+                        render_unified_single_table(kw_sub, key_prefix=f"c2k_exp_{idx}")
+            else:
+                st.info("Upload a granular Swiggy report containing both `CAMPAIGN_NAME` and `KEYWORD` columns to use Campaign → Keywords.")
+
+        with main_tab7:
+            st.subheader("🔑 Keywords → Campaign")
+            if 'KEYWORD' in filtered_df.columns and 'CAMPAIGN_NAME' in filtered_df.columns:
+                k2c_df = aggregate_metrics(filtered_df, ['KEYWORD', 'CAMPAIGN_NAME'])
+                kw_summary = filtered_df.groupby('KEYWORD', dropna=False).agg(
+                    Campaigns=('CAMPAIGN_NAME', 'nunique'),
+                    Impressions=('_impressions', 'sum'),
+                    ATC=('_atc', 'sum'),
+                    Orders=('_orders', 'sum'),
+                    Spends=('_budget_consumed', 'sum'),
+                    Sales=('_sales', 'sum')
+                ).reset_index()
+                kw_summary['CPM'] = kw_summary.apply(lambda r: round((r['Spends'] / r['Impressions']) * 1000, 2) if r['Impressions'] > 0 else 0.0, axis=1)
+                kw_summary['ROAS'] = kw_summary.apply(lambda r: round(r['Sales'] / r['Spends'], 2) if r['Spends'] > 0 else 0.0, axis=1)
+                kw_summary['ACOS'] = kw_summary.apply(lambda r: round((r['Spends'] / r['Sales']) * 100, 2) if r['Sales'] > 0 else 0.0, axis=1)
+                kw_summary = kw_summary[['KEYWORD', 'Campaigns', 'Impressions', 'CPM', 'ATC', 'Orders', 'Spends', 'Sales', 'ROAS', 'ACOS']].sort_values('Spends', ascending=False)
+
+                st.download_button(
+                    label="📥 Download Keywords → Campaign (.xlsx)",
+                    data=style_and_export_pivot(k2c_df, "Keywords_to_Campaign"),
+                    file_name="Keywords_to_Campaign.xlsx",
+                    mime="application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+                    key="dl_k2c"
+                )
+
+                kw_search = st.text_input("Filter Keyword:", "", key="k2c_search")
+                if kw_search.strip():
+                    kw_summary = kw_summary[kw_summary['KEYWORD'].astype(str).str.contains(kw_search.strip(), case=False, na=False)]
+
+                for idx, krow in kw_summary.iterrows():
+                    kname = str(krow['KEYWORD'])
+                    c_sub = k2c_df[k2c_df['KEYWORD'].astype(str) == kname].drop(columns=['KEYWORD']).sort_values('Spends', ascending=False)
+                    label = (
+                        f"▶ {kname}  |  Campaigns: {int(krow['Campaigns'])}  |  Spends: ₹{krow['Spends']:,.0f}  |  "
+                        f"Sales: ₹{krow['Sales']:,.0f}  |  ROAS: {krow['ROAS']:.2f}x  |  ACOS: {krow['ACOS']:.2f}%  |  Orders: {int(krow['Orders']):,}"
+                    )
+                    with st.expander(label, expanded=False):
+                        render_unified_single_table(c_sub, key_prefix=f"k2c_exp_{idx}")
+            else:
+                st.info("Upload a granular Swiggy report containing both `KEYWORD` and `CAMPAIGN_NAME` columns to use Keywords → Campaign.")
 
         st.divider()
         st.subheader("💾 Download Complete Master Workbook")
