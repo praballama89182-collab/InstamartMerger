@@ -129,9 +129,33 @@ st.title("📊 Swiggy Granular Ad Analytics & Overall Sales Merger Dashboard")
 st.write("Upload Swiggy granular advertising spreadsheets/CSV files and Overall Sales reports. Analyze TACOS, TROAS, Ad Sales, Overall Sales, ACOS, ROAS, Daily Tracker, and multi-metric trends.")
 
 
+def make_unique_columns(columns):
+    seen = {}
+    out = []
+    for c in columns:
+        name = str(c).strip()
+        if not name:
+            name = "Unnamed"
+        cnt = seen.get(name, 0)
+        seen[name] = cnt + 1
+        out.append(name if cnt == 0 else f"{name}_{cnt + 1}")
+    return out
+
+
+def get_col_series(df, col_name):
+    if df is None or df.empty or col_name is None or col_name not in df.columns:
+        return pd.Series(index=df.index if df is not None else [], dtype="object")
+    obj = df[col_name]
+    if isinstance(obj, pd.DataFrame):
+        return obj.iloc[:, 0]
+    return obj
+
+
 def parse_numeric_series(series):
-    if series is None:
+    if series is None or isinstance(series, pd.Index):
         return pd.Series(0.0, dtype="float64")
+    if isinstance(series, pd.DataFrame):
+        series = series.iloc[:, 0]
     cleaned = (
         series.astype(str)
         .str.replace("₹", "", regex=False)
@@ -143,8 +167,10 @@ def parse_numeric_series(series):
 
 
 def parse_flexible_dates(series):
-    if series is None:
+    if series is None or isinstance(series, pd.Index):
         return pd.Series(pd.NaT, dtype="datetime64[ns]")
+    if isinstance(series, pd.DataFrame):
+        series = series.iloc[:, 0]
     s = series.astype(str).str.strip()
     dt = pd.to_datetime(s, format="%Y-%m-%d", errors="coerce")
     mask = dt.isna()
@@ -154,9 +180,10 @@ def parse_flexible_dates(series):
 
 
 def find_matching_column(columns, candidates):
-    if not columns:
+    if columns is None or len(columns) == 0:
         return None
-    col_map = {str(c).strip().lower(): c for c in columns}
+    col_list = [str(c) for c in columns]
+    col_map = {c.strip().lower(): c for c in col_list}
     for cand in candidates:
         c_low = cand.strip().lower()
         if c_low in col_map:
@@ -202,7 +229,7 @@ def read_sales_csv_smart(file_obj):
     header_idx = detect_header_row_csv(file_obj)
     file_obj.seek(0)
     df = pd.read_csv(file_obj, skiprows=header_idx)
-    df.columns = [str(c).strip() for c in df.columns]
+    df.columns = make_unique_columns(df.columns)
     return df
 
 
@@ -228,7 +255,7 @@ def read_sales_excel_sheets(file_obj):
                 header_row = r_i
                 break
         sdf = pd.read_excel(s_xls, sheet_name=s_sheet, header=header_row)
-        sdf.columns = [str(c).strip() for c in sdf.columns]
+        sdf.columns = make_unique_columns(sdf.columns)
         if not sdf.empty:
             out.append(sdf)
     return out
@@ -460,6 +487,7 @@ qty_cand = None
 
 if sales_dfs_list:
     master_sales_df = pd.concat(sales_dfs_list, ignore_index=True)
+    master_sales_df.columns = make_unique_columns(master_sales_df.columns)
     all_sales_cols = [c for c in master_sales_df.columns if not c.startswith("_")]
 
     date_cand = find_matching_column(
@@ -480,24 +508,24 @@ if sales_dfs_list:
     )
 
     if date_cand:
-        master_sales_df["_sales_dt"] = parse_flexible_dates(master_sales_df[date_cand])
+        master_sales_df["_sales_dt"] = parse_flexible_dates(get_col_series(master_sales_df, date_cand))
         dt_months = master_sales_df["_sales_dt"].dt.strftime("%B").str.upper()
-        master_sales_df["Month"] = dt_months.fillna(master_sales_df["_fallback_month"])
+        master_sales_df["Month"] = dt_months.fillna(get_col_series(master_sales_df, "_fallback_month"))
         master_sales_df["Date_str"] = master_sales_df["_sales_dt"].dt.strftime("%Y-%m-%d").fillna("")
         master_sales_df["Day"] = master_sales_df["_sales_dt"].dt.day
     else:
         master_sales_df["_sales_dt"] = pd.NaT
-        master_sales_df["Month"] = master_sales_df["_fallback_month"]
+        master_sales_df["Month"] = get_col_series(master_sales_df, "_fallback_month")
         master_sales_df["Date_str"] = ""
         master_sales_df["Day"] = np.nan
 
     if gmv_cand:
-        master_sales_df["_gross_amt"] = parse_numeric_series(master_sales_df[gmv_cand])
+        master_sales_df["_gross_amt"] = parse_numeric_series(get_col_series(master_sales_df, gmv_cand))
     else:
         master_sales_df["_gross_amt"] = 0.0
 
     if qty_cand:
-        master_sales_df["_qty"] = parse_numeric_series(master_sales_df[qty_cand])
+        master_sales_df["_qty"] = parse_numeric_series(get_col_series(master_sales_df, qty_cand))
     else:
         master_sales_df["_qty"] = 1.0
 
@@ -526,13 +554,13 @@ if uploaded_files:
                 header_idx = detect_header_row_csv(uploaded_file)
                 uploaded_file.seek(0)
                 df = pd.read_csv(uploaded_file, skiprows=header_idx if header_idx > 0 else 6)
-                df.columns = [str(c).strip() for c in df.columns]
+                df.columns = make_unique_columns(df.columns)
                 sheet_name = "Sheet1"
                 raw_files_dict[uploaded_file.name][sheet_name] = df.copy()
 
                 date_col = find_matching_column(df.columns, ['METRICS_DATE', 'Date', 'date', 'Order Date'])
                 if date_col:
-                    dt_series = parse_flexible_dates(df[date_col])
+                    dt_series = parse_flexible_dates(get_col_series(df, date_col))
                     month_series = dt_series.dt.strftime('%B').str.upper()
                     df['Month'] = month_series.fillna(fallback_month_name)
                     df['_date_dt'] = dt_series
@@ -543,7 +571,10 @@ if uploaded_files:
                     df['Date'] = np.nan
 
                 df_consolidated = df.copy()
-                df_consolidated.insert(0, 'Month', df_consolidated.pop('Month') if 'Month' in df_consolidated.columns else fallback_month_name)
+                month_col_data = get_col_series(df_consolidated, 'Month')
+                if 'Month' in df_consolidated.columns:
+                    df_consolidated = df_consolidated.drop(columns=['Month'])
+                df_consolidated.insert(0, 'Month', month_col_data)
                 df_consolidated.insert(1, 'Tab Name', sheet_name)
                 consolidated_dfs.append(df_consolidated)
 
@@ -554,12 +585,12 @@ if uploaded_files:
                 xls = pd.ExcelFile(uploaded_file)
                 for sheet_name in xls.sheet_names:
                     df = pd.read_excel(xls, sheet_name=sheet_name)
-                    df.columns = [str(c).strip() for c in df.columns]
+                    df.columns = make_unique_columns(df.columns)
                     raw_files_dict[uploaded_file.name][sheet_name] = df.copy()
 
                     date_col = find_matching_column(df.columns, ['METRICS_DATE', 'Date', 'date', 'Order Date'])
                     if date_col:
-                        dt_series = parse_flexible_dates(df[date_col])
+                        dt_series = parse_flexible_dates(get_col_series(df, date_col))
                         month_series = dt_series.dt.strftime('%B').str.upper()
                         df['Month'] = month_series.fillna(fallback_month_name)
                         df['_date_dt'] = dt_series
@@ -574,7 +605,10 @@ if uploaded_files:
                     consolidated_raw_tabs[sheet_name].append(df.copy())
 
                     df_consolidated = df.copy()
-                    df_consolidated.insert(0, 'Month', df_consolidated.pop('Month') if 'Month' in df_consolidated.columns else fallback_month_name)
+                    month_col_data = get_col_series(df_consolidated, 'Month')
+                    if 'Month' in df_consolidated.columns:
+                        df_consolidated = df_consolidated.drop(columns=['Month'])
+                    df_consolidated.insert(0, 'Month', month_col_data)
                     df_consolidated.insert(1, 'Tab Name', sheet_name)
                     consolidated_dfs.append(df_consolidated)
         except Exception as e:
@@ -582,11 +616,12 @@ if uploaded_files:
 
     if consolidated_dfs:
         final_df = pd.concat(consolidated_dfs, ignore_index=True)
+        final_df.columns = make_unique_columns(final_df.columns)
 
         def get_numeric_col(df, possible_cols):
             matched = find_matching_column(df.columns, possible_cols)
             if matched:
-                return parse_numeric_series(df[matched])
+                return parse_numeric_series(get_col_series(df, matched))
             return pd.Series(0.0, index=df.index, dtype="float64")
 
         final_df['_impressions'] = get_numeric_col(final_df, ['TOTAL_IMPRESSIONS', 'Impressions'])
@@ -610,7 +645,8 @@ if uploaded_files:
         def get_calendar_months(df_input):
             if df_input is None or df_input.empty or 'Month' not in df_input.columns:
                 return []
-            months = [str(x).strip().upper() for x in df_input['Month'].dropna().unique() if str(x).strip() != ""]
+            m_ser = get_col_series(df_input, 'Month')
+            months = [str(x).strip().upper() for x in m_ser.dropna().unique() if str(x).strip() != ""]
             return sorted(months, key=lambda x: MONTH_ORDER.get(x, 99))
 
         def create_monthly_summary_table(df_input):
@@ -835,6 +871,7 @@ if uploaded_files:
 
         def format_dashboard_dataframe(df):
             out = df.copy()
+            out.columns = make_unique_columns(out.columns)
             if isinstance(out.columns, pd.MultiIndex):
                 for col in out.columns:
                     out[col] = out[col].map(lambda v: _format_dashboard_value(v, f"{col[0]} {col[1]}"))
@@ -1013,3 +1050,4 @@ if uploaded_files:
         st.info("Please upload valid ad campaign reports to start analysis.")
 else:
     st.info("Awaiting file uploads. Please upload your Swiggy Ad Campaign reports and Overall Sales reports.")
+```[cite: 2]
