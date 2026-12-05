@@ -49,7 +49,6 @@ st.markdown("""
         color: var(--accent-dark) !important;
         font-weight: 750 !important;
     }
-    /* Boxed Curved Selection Boxes / Inputs */
     div[data-baseweb="select"] > div, div.stSelectbox > div > div {
         background-color: #FFFFFF !important;
         border: 1px solid var(--border-color) !important;
@@ -126,7 +125,7 @@ st.markdown("""
 """, unsafe_allow_html=True)
 
 st.title("📊 Swiggy Granular Ad Analytics & Overall Sales Merger Dashboard")
-st.write("Upload Swiggy granular advertising spreadsheets/CSV files and Overall Sales reports. Analyze TACOS, TROAS, Ad Sales, Overall Sales, ACOS, ROAS, Daily Tracker, and multi-metric trends.")
+st.write("Upload Swiggy granular/summary advertising spreadsheets/CSV files and Overall Sales reports. Analyze TACOS, TROAS, Ad Sales, Overall Sales, ACOS, ROAS, Daily Tracker, and multi-metric trends.")
 
 
 def make_unique_columns(columns):
@@ -458,7 +457,6 @@ with scol5:
     s5 = st.file_uploader("Upload Sales File 5", type=["csv", "xlsx", "xls"], key="sales5")
     if s5: uploaded_sales_files.append(s5)
 
-# Robust Sales File Ingestion
 sales_dfs_list = []
 sales_mapping_notes = []
 
@@ -892,7 +890,6 @@ if uploaded_files:
                 key=f"{key_prefix}_single_grid"
             )
 
-        # Global Dashboard Metrics
         st.markdown("### 🔍 Global Dashboard Filters")
         ad_months = get_calendar_months(final_df)
         sales_months = get_calendar_months(master_sales_df) if has_sales_data else []
@@ -1050,4 +1047,3 @@ if uploaded_files:
         st.info("Please upload valid ad campaign reports to start analysis.")
 else:
     st.info("Awaiting file uploads. Please upload your Swiggy Ad Campaign reports and Overall Sales reports.")
-```[cite: 2]
